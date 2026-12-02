@@ -4,20 +4,21 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 
 const IN = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const OUT = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-const WORK_MAX = 1.6e9; // total budget in automaton cell-states over the whole set
+const WORK_MAX = 1e9; // total budget in automaton cell-states over the whole set
 const F = new Float64Array(72 * 160), B = new Float64Array(72 * 160);
 let work = 0;
 
-function solve(text: string): string {
+// one attempt at a puzzle with strategy `level`; returns [grid text, solved]
+function solve(text: string, level: number): [string, boolean] {
   const L = text.trim().split('\n');
   const [W, H] = L[0].split(' ').map(Number), N = W * H, K = H + W;
   // line k: its cell indices and its automaton pattern p (state s consumed a cell of kind p[s]; p[0] is a virtual gap)
-  const cellsOf: number[][] = [], patOf: number[][] = [];
+  const cellsOf: Int32Array[] = [], patOf: Uint8Array[] = [];
   for (let k = 0; k < K; k++) {
-    cellsOf.push(k < H ? Array.from({ length: W }, (_, x) => k * W + x) : Array.from({ length: H }, (_, y) => y * W + k - H));
+    cellsOf.push(Int32Array.from({ length: k < H ? W : H }, (_, j) => k < H ? k * W + j : j * W + k - H));
     const p = [0];
     for (const a of L[k + 1].split(' ')) { for (let i = 0; i < +a; i++) p.push(1); if (+a) p.push(0); }
-    patOf.push(p);
+    patOf.push(Uint8Array.from(p));
   }
   const rowOf = (i: number) => (i / W) | 0, colOf = (i: number) => H + i % W;
   let damp = 0.3, failLine = -1;
@@ -110,7 +111,7 @@ function solve(text: string): string {
   let nodes = 0, nodeMax = 0;
   function dfs(G: Float64Array, q: number[]): Float64Array | null {
     nodes++;
-    if (!prop(G, q) || nodes > nodeMax) return null;
+    if (!prop(G, q) || nodes > nodeMax || over()) return null;
     let best = -1, bs = -1;
     for (let i = 0; i < N; i++) if (G[i] === 0.5) {
       const x = i % W; let sc = Math.abs(P[i] - 0.5);
@@ -194,16 +195,26 @@ function solve(text: string): string {
 
   let r: Float64Array | null = null;
   if (prop(G0, allLines())) {
-    damp = 0.3;
-    r = progressive(1, 20, 0.4999) ?? (over() ? null : repair(0.8, 40, 0.499, 6));
+    if (level === 0) r = progressive(1, 20, 0.4999);
+    else if (level === 1) r = repair(0.8, 40, 0.499, 6);
+    else { damp = 0.5; r = repair(0.9, 40, 0.49, 6); }
   }
+  const ok = !!r;
   r ??= last;
   let s = '';
   for (let y = 0; y < H; y++) { for (let x = 0; x < W; x++) s += r[y * W + x] === 1 ? '#' : '.'; s += '\n'; }
-  return s;
+  return [s, ok];
 }
 
-for (const id of readdirSync(IN).sort()) {
-  mkdirSync(`${OUT}/${id}`, { recursive: true });
-  writeFileSync(`${OUT}/${id}/solution.txt`, solve(readFileSync(`${IN}/${id}/puzzle.txt`, 'utf8')));
+// Cheapest strategy on every puzzle first, then the costlier ones on what is still unsolved, so one hard
+// puzzle cannot starve the rest of the budget. Every puzzle always gets a well-formed file.
+let todo = readdirSync(IN).sort();
+for (let level = 0; level < 3 && work < WORK_MAX; level++) {
+  const left: string[] = [];
+  for (const id of todo) {
+    const [grid, ok] = solve(readFileSync(`${IN}/${id}/puzzle.txt`, 'utf8'), level);
+    if (!level || ok) { mkdirSync(`${OUT}/${id}`, { recursive: true }); writeFileSync(`${OUT}/${id}/solution.txt`, grid); }
+    if (!ok) left.push(id);
+  }
+  todo = left;
 }
